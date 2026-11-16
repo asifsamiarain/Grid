@@ -76,6 +76,18 @@ public:
     return action;
   };
 
+  virtual RealD S(const GaugeField &U, const std::vector<GaugeLinkField> &Udir) {
+    RealD vol = U.Grid()->gSites();
+
+    RealD plaq = WilsonLoops<Gimpl>::avgPlaquette(Udir);
+    RealD rect = WilsonLoops<Gimpl>::avgRectangle(Udir);
+
+    RealD action = c_plaq * (1.0 - plaq) * (Nd * (Nd - 1.0)) * vol * 0.5
+                 + c_rect * (1.0 - rect) * (Nd * (Nd - 1.0)) * vol;
+
+    return action;
+  };
+
   virtual void deriv(const GaugeField &U, GaugeField &dSdU) {
     //extend Ta to include Lorentz indexes
     RealD factor_p = c_plaq/RealD(Nc)*0.5;

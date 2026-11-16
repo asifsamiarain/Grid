@@ -99,16 +99,9 @@ public:
   //////////////////////////////////////////////////
   // sum over all x,y,z,t and over all planes of plaquette
   //////////////////////////////////////////////////
-  static RealD sumPlaquette(const GaugeLorentz &Umu) {
-    std::vector<GaugeMat> U(Nd, Umu.Grid());
-    // inefficient here
-    for (int mu = 0; mu < Nd; mu++) {
-      U[mu] = PeekIndex<LorentzIndex>(Umu, mu);
-    }
-
-    ComplexField Plaq(Umu.Grid());
-
-    sitePlaquette(Plaq, U);
+  static RealD sumPlaquette(const std::vector<GaugeMat> &Udir) {
+    ComplexField Plaq(Udir[0].Grid());
+    sitePlaquette(Plaq, Udir);
     auto Tp = sum(Plaq);
     auto p = TensorRemove(Tp);
     return p.real();
@@ -118,11 +111,19 @@ public:
   //////////////////////////////////////////////////
   // average over all x,y,z,t and over all planes of plaquette
   //////////////////////////////////////////////////
-  static RealD avgPlaquette(const GaugeLorentz &Umu) {
-    RealD sumplaq = sumPlaquette(Umu);
-    double vol = Umu.Grid()->gSites();
+  static RealD avgPlaquette(const std::vector<GaugeMat> &Udir) {
+    RealD sumplaq = sumPlaquette(Udir);
+    double vol = Udir[0].Grid()->gSites();
     double faces = (1.0 * Nd * (Nd - 1)) / 2.0;
     return sumplaq / vol / faces / Nc; // Nd , Nc dependent... FIXME
+  }
+
+  static RealD avgPlaquette(const GaugeLorentz &Umu) {
+    GridBase *grid = Umu.Grid();
+    std::vector<GaugeMat> Udir(Nd, grid);
+    for (int mu = 0; mu < Nd; mu++)
+      Udir[mu] = PeekIndex<LorentzIndex>(Umu, mu);
+    return avgPlaquette(Udir);
   }
 
   //////////////////////////////////////////////////
@@ -652,6 +653,14 @@ public:
   //////////////////////////////////////////////////////
   //  Field Strength
   //////////////////////////////////////////////////////
+  static void FieldStrength(GaugeMat &FS,
+                            const GaugeMat &u, const GaugeMat &v,
+                            int mu) {
+    //FS = 0.25*Ta(u*v + Cshift(v*u, mu, -1));
+    FS = (u*v + Gimpl::CshiftLink(v*u, mu, -1));
+    FS = 0.125*(FS - adj(FS));
+  }
+
   static void FieldStrength(GaugeMat &FS, const GaugeLorentz &Umu, int mu, int nu){
     // Fmn +--<--+  Ut +--<--+
     //     |     |     |     |
@@ -664,10 +673,7 @@ public:
     StapleLower(Vdn, Umu, mu, nu);
     GaugeMat v = Vup - Vdn;
     GaugeMat u = PeekIndex<LorentzIndex>(Umu, mu);  // some redundant copies
-    GaugeMat vu = v*u;
-      //FS = 0.25*Ta(u*v + Cshift(vu, mu, -1));
-      FS = (u*v + Gimpl::CshiftLink(vu, mu, -1));
-      FS = 0.125*(FS - adj(FS));
+    FieldStrength(FS, u, v, mu);
   }
 
   static void FieldStrength(GaugeMat &FS, const GaugeLorentz &U,
@@ -681,37 +687,44 @@ public:
 
     GridBase *grid = U.Grid();
     GaugeMat v(grid);
-
     StapleDifference(v, U_mu, U_nu, mu, nu);
-
-    //FS = 0.25 * Ta(U_mu * v + Cshift(v * U_mu, mu, -1));
-    FS = (U_mu * v + Gimpl::CshiftLink(v * U_mu, mu, -1));
-    FS = 0.125 * (FS - adj(FS));
+    FieldStrength(FS, U_mu, v, mu);
   }
 
-  static Real TopologicalCharge(const GaugeLorentz &U){
-    GridBase *grid = U.Grid();
-    GaugeMat Ux(grid), Uy(grid), Uz(grid), Ut(grid);
-    GaugeMat Bx(grid), By(grid), Bz(grid);
-    GaugeMat Ex(grid), Ey(grid), Ez(grid);
+  static void FieldStrengthAll(const GaugeLorentz &U,
+                               const std::vector<GaugeMat> &Udir,
+                               std::vector<GaugeMat> &Fmunu) {
 
+    // TopologicalCharge orientations
+    FieldStrength(Fmunu[0], U, Udir[Ydir], Udir[Zdir], Ydir, Zdir); // Fyz
+    FieldStrength(Fmunu[1], U, Udir[Zdir], Udir[Xdir], Zdir, Xdir); // Fzx
+    FieldStrength(Fmunu[2], U, Udir[Xdir], Udir[Ydir], Xdir, Ydir); // Fxy
+    FieldStrength(Fmunu[3], U, Udir[Tdir], Udir[Xdir], Tdir, Xdir); // Ftx
+    FieldStrength(Fmunu[4], U, Udir[Tdir], Udir[Ydir], Tdir, Ydir); // Fty
+    FieldStrength(Fmunu[5], U, Udir[Tdir], Udir[Zdir], Tdir, Zdir); // Ftz
+
+    // Additional orientations (as Fyx = -Fxy does not produce same results)
+    FieldStrength(Fmunu[6], U, Udir[Ydir], Udir[Xdir], Ydir, Xdir); // Fyx
+    FieldStrength(Fmunu[7], U, Udir[Zdir], Udir[Ydir], Zdir, Ydir); // Fzy
+  }
+
+  static Real TopologicalCharge(const std::vector<GaugeMat> &Fmunu) {
     // 4d topological charge
     GRID_ASSERT(Nd==4);
 
-    Ux = PeekIndex<LorentzIndex>(U, Xdir);
-    Uy = PeekIndex<LorentzIndex>(U, Ydir);
-    Uz = PeekIndex<LorentzIndex>(U, Zdir);
-    Ut = PeekIndex<LorentzIndex>(U, Tdir);
+    GridBase *grid = Fmunu[0].Grid();
+    GaugeMat Bx(grid), By(grid), Bz(grid);
+    GaugeMat Ex(grid), Ey(grid), Ez(grid);
 
     // Bx = -iF(y,z), By = -iF(z,y), Bz = -iF(x,y)
-    FieldStrength(Bx, U, Uy, Uz, Ydir, Zdir);
-    FieldStrength(By, U, Uz, Ux, Zdir, Xdir);
-    FieldStrength(Bz, U, Ux, Uy, Xdir, Ydir);
+    Bx = Fmunu[0];
+    By = Fmunu[1];
+    Bz = Fmunu[2];
 
     // Ex = -iF(t,x), Ey = -iF(t,y), Ez = -iF(t,z)
-    FieldStrength(Ex, U, Ut, Ux, Tdir, Xdir);
-    FieldStrength(Ey, U, Ut, Uy, Tdir, Ydir);
-    FieldStrength(Ez, U, Ut, Uz, Tdir, Zdir);
+    Ex = Fmunu[3];
+    Ey = Fmunu[4];
+    Ez = Fmunu[5];
 
     double coeff = 8.0/(32.0*M_PI*M_PI);
 
@@ -720,6 +733,21 @@ public:
     return TensorRemove(Tq).real();
   }
 
+  static Real TopologicalCharge(const GaugeLorentz &U,
+                                const std::vector<GaugeMat> &Udir) {
+    GridBase *grid = U.Grid();
+    std::vector<GaugeMat> Fmunu(8, grid);
+    FieldStrengthAll(U, Udir, Fmunu);
+    return TopologicalCharge(Fmunu);
+  }
+
+  static Real TopologicalCharge(const GaugeLorentz &U) {
+    GridBase *grid = U.Grid();
+    std::vector<GaugeMat> Udir(Nd, grid);
+    for (int mu = 0; mu < Nd; mu++)
+      Udir[mu] = PeekIndex<LorentzIndex>(U, mu);
+    return TopologicalCharge(U, Udir);
+  }
 
   //Clover-leaf Wilson loop combination for arbitrary mu-extent M and nu extent N,  mu >= nu
   //cf  https://arxiv.org/pdf/hep-lat/9701012.pdf Eq 7  for 1x2 Wilson loop    
@@ -955,17 +983,9 @@ public:
   //////////////////////////////////////////////////
   // sum over all x,y,z,t and over all planes of plaquette
   //////////////////////////////////////////////////
-  static RealD sumRectangle(const GaugeLorentz &Umu) {
-    std::vector<GaugeMat> U(Nd, Umu.Grid());
-
-    for (int mu = 0; mu < Nd; mu++) {
-      U[mu] = PeekIndex<LorentzIndex>(Umu, mu);
-    }
-
-    ComplexField Rect(Umu.Grid());
-
-    siteRectangle(Rect, U);
-
+  static RealD sumRectangle(const std::vector<GaugeMat> &Udir) {
+    ComplexField Rect(Udir[0].Grid());
+    siteRectangle(Rect, Udir);
     auto Tp = sum(Rect);
     auto p = TensorRemove(Tp);
     return p.real();
@@ -973,17 +993,23 @@ public:
   //////////////////////////////////////////////////
   // average over all x,y,z,t and over all planes of plaquette
   //////////////////////////////////////////////////
-  static RealD avgRectangle(const GaugeLorentz &Umu) {
+  static RealD avgRectangle(const std::vector<GaugeMat> &Udir) {
+    RealD sumrect = sumRectangle(Udir);
 
-    RealD sumrect = sumRectangle(Umu);
-
-    double vol = Umu.Grid()->gSites();
+    double vol = Udir[0].Grid()->gSites();
 
     double faces = (1.0 * Nd * (Nd - 1)); // 2 distinct orientations summed
 
     return sumrect / vol / faces / Nc; // Nd , Nc dependent... FIXME
   }
 
+  static RealD avgRectangle(const GaugeLorentz &Umu) {
+    GridBase *grid = Umu.Grid();
+    std::vector<GaugeMat> Udir(Nd, grid);
+    for (int mu = 0; mu < Nd; mu++)
+      Udir[mu] = PeekIndex<LorentzIndex>(Umu, mu);
+    return avgRectangle(Udir);
+  }
   //////////////////////////////////////////////////
   // the sum over all staples on each site
   //////////////////////////////////////////////////
