@@ -46,6 +46,81 @@ inline std::pair<int,int> *MapCshiftTable(void)
   return &Cshift_table_device[0];
   // CPU version use identify map
 }
+
+inline int CountCopyPlaneTable(GridBase *grid, int dimension, int cbmask)
+{
+
+  if (!grid->CheckerBoarded(dimension))
+    cbmask = 0x3;
+
+  int e1 = grid->_slice_nblock[dimension];
+  int e2 = grid->_slice_block[dimension];
+  int stride = grid->_slice_stride[dimension];
+
+  int ent = 0;
+
+  if (cbmask == 0x3) {
+    ent = e1 * e2;
+  } else {
+    for (int n = 0; n < e1; n++) {
+      for (int b = 0; b < e2; b++) {
+        int o = n * stride + b;
+
+        if ((1 << grid->CheckerBoardFromOindexTable(o)) & cbmask)
+          ent++;
+      }
+    }
+  }
+
+  return ent;
+}
+
+inline int FillCopyPlaneTable(GridBase *grid,
+    std::vector<std::pair<int,int>> &table,
+    int offset,
+    int dimension,
+    int lplane,
+    int rplane,
+    int cbmask)
+{
+
+  if (!grid->CheckerBoarded(dimension))
+    cbmask = 0x3;
+
+  int ro = rplane * grid->_ostride[dimension];
+  int lo = lplane * grid->_ostride[dimension];
+
+  int e1 = grid->_slice_nblock[dimension];
+  int e2 = grid->_slice_block[dimension];
+  int stride = grid->_slice_stride[dimension];
+
+  auto *dst = table.data() + offset;
+
+  int ent = 0;
+
+  if (cbmask == 0x3) {
+    for (int n = 0; n < e1; n++) {
+      int o = n * stride;
+      for (int b = 0; b < e2; b++) {
+        *dst++ = {lo + o + b, ro + o + b};
+        ent++;
+      }
+    }
+  } else {
+    for (int n = 0; n < e1; n++) {
+      for (int b = 0; b < e2; b++) {
+        int o = n * stride + b;
+        if ((1 << grid->CheckerBoardFromOindexTable(o)) & cbmask) {
+          *dst++ = {lo + o, ro + o};
+          ent++;
+        }
+      }
+    }
+  }
+
+  return ent;
+}
+
 ///////////////////////////////////////////////////////////////////
 // Gather for when there is no need to SIMD split 
 ///////////////////////////////////////////////////////////////////
@@ -353,6 +428,25 @@ template<class vobj> void Copy_plane_permute(Lattice<vobj>& lhs,const Lattice<vo
   }
 }
 
+template<class vobj, class LHSView, class RHSView>
+void Copy_planes_from_table(LHSView &lhs_v, RHSView &rhs_v, std::pair<int,int> *table, int ent)
+{
+  accelerator_for(i, ent, vobj::Nsimd(), {
+    coalescedWrite(lhs_v[table[i].first],
+                   coalescedRead(rhs_v[table[i].second]));
+  });
+}
+
+template<class vobj, class LHSView, class RHSView>
+void Copy_plane_permute_from_table(LHSView &lhs_v, RHSView &rhs_v, std::pair<int,int> *table, int offset, int ent, int permute_type)
+{
+  accelerator_for(i, ent, 1, {
+    permute(lhs_v[table[offset+i].first],
+            rhs_v[table[offset+i].second],
+            permute_type);
+  });
+}
+
 //////////////////////////////////////////////////////
 // Local to node Cshift
 //////////////////////////////////////////////////////
@@ -376,8 +470,6 @@ template<class vobj> void Cshift_local(Lattice<vobj> &ret,const Lattice<vobj> &r
   GridBase *grid = rhs.Grid();
   int fd = grid->_fdimensions[dimension];
   int rd = grid->_rdimensions[dimension];
-  int ld = grid->_ldimensions[dimension];
-  int gd = grid->_gdimensions[dimension];
   int ly = grid->_simd_layout[dimension];
 
   // Map to always positive shift modulo global full dimension.
@@ -387,53 +479,112 @@ template<class vobj> void Cshift_local(Lattice<vobj> &ret,const Lattice<vobj> &r
   ret.Checkerboard() = grid->CheckerBoardDestination(rhs.Checkerboard(),shift,dimension);
   int permute_dim =grid->PermuteDim(dimension);
   int permute_type=grid->PermuteType(dimension);
-  int permute_type_dist;
 
-  for(int x=0;x<rd;x++){       
+  // Reuse the views across all planes.
+  autoView(rhs_v, rhs, AcceleratorRead);
+  autoView(ret_v, ret, AcceleratorWriteDiscard);
 
-    //    int o   = 0;
-    int bo  = x * grid->_ostride[dimension];
-    int cb= (cbmask==0x2)? Odd : Even;
+  struct CopyPlaneInfo {
+    int sx;
+    int offset;
+    int ent;
+    int permute_slice;
+    int permute_type_dist;
+  };
 
-    int sshift = grid->CheckerBoardShiftForCB(rhs.Checkerboard(),dimension,shift,cb);
-    int sx     = (x+sshift)%rd;
-    
-    // wrap is whether sshift > rd.
-    //  num is sshift mod rd.
-    // 
-    //  shift 7
-    //
-    //  XoXo YcYc 
-    //  oXoX cYcY
-    //  XoXo YcYc
-    //  oXoX cYcY
-    //
-    //  sshift -- 
-    //
-    //  XX YY ; 3
-    //  XX YY ; 0
-    //  XX YY ; 3
-    //  XX YY ; 0
-    //
-    int permute_slice=0;
-    if(permute_dim){
-      int wrap = sshift/rd; wrap=wrap % ly;
-      int  num = sshift%rd;
+  std::vector<CopyPlaneInfo> plane_info(rd);
 
-      if ( x< rd-num ) permute_slice=wrap;
-      else permute_slice = (wrap+1)%ly;
+  // Total entries in the two regions.
+  int ordinary_ent = 0;
+  int permute_ent  = 0;
 
-      if ( (ly>2) && (permute_slice) ) {
-	assert(permute_type & RotateBit);
-	permute_type_dist = permute_type|permute_slice;
+  // ------------------------------------------------------------
+  // Pass 1: classify planes and calculate their entry counts.
+  // ------------------------------------------------------------
+  for (int x = 0; x < rd; x++) {
+
+    int cb = (cbmask == 0x2) ? Odd : Even;
+
+    int sshift = grid->CheckerBoardShiftForCB(
+      rhs.Checkerboard(), dimension, shift, cb);
+
+    int sx = (x + sshift) % rd;
+
+    int permute_slice = 0;
+    int permute_type_dist = permute_type;
+
+    if (permute_dim) {
+
+      int wrap = sshift / rd;
+      wrap = wrap % ly;
+
+      int num = sshift % rd;
+
+      if (x < rd - num)
+        permute_slice = wrap;
+      else
+        permute_slice = (wrap + 1) % ly;
+
+      if ((ly > 2) && (permute_slice)) {
+        assert(permute_type & RotateBit);
+        permute_type_dist = permute_type | permute_slice;
       } else {
-	permute_type_dist = permute_type;
+        permute_type_dist = permute_type;
       }
     }
 
-    if ( permute_slice ) Copy_plane_permute(ret,rhs,dimension,x,sx,cbmask,permute_type_dist);
-    else                 Copy_plane(ret,rhs,dimension,x,sx,cbmask); 
+    int ent = CountCopyPlaneTable(grid, dimension, cbmask);
+    plane_info[x].ent = ent;
+    int offset;
+
+    if (permute_slice) {
+      offset = permute_ent;
+      permute_ent += ent;
+    } else {
+      offset = ordinary_ent;
+      ordinary_ent += ent;
+    }
+
+    plane_info[x] = {
+      sx,
+      offset,
+      ent,
+      permute_slice,
+      permute_type_dist
+    };
+  }
   
+  // Allocate the final table once.
+  // Layout:
+  //   [ ordinary mappings ][ permuted mappings ]
+  Cshift_table.clear();
+  Cshift_table.resize(ordinary_ent + permute_ent);
+
+  // ------------------------------------------------------------
+  // Pass 2: fill the final table directly.
+  // ------------------------------------------------------------
+  for (int x = 0; x < rd; x++) {
+    CopyPlaneInfo &p = plane_info[x];
+    if (p.permute_slice)
+      p.offset += ordinary_ent;
+    int ent = FillCopyPlaneTable(grid, Cshift_table, p.offset, dimension, x, p.sx, cbmask);
+    assert(ent == p.ent);
+  }
+
+  // Upload the mapping table ONCE.
+  auto table = MapCshiftTable();
+
+  // ------------------------------------------------------------
+  // Pass 3: execute.
+  // ------------------------------------------------------------
+  if (ordinary_ent > 0) {
+    Copy_planes_from_table<vobj>(ret_v, rhs_v, table, ordinary_ent);
+  }
+  for (int x = 0; x < rd; x++) {
+    const CopyPlaneInfo &p = plane_info[x];
+    if (p.ent == 0 || !p.permute_slice)
+      continue;
+    Copy_plane_permute_from_table<vobj>(ret_v, rhs_v, table, p.offset, p.ent, p.permute_type_dist);
   }
 }
 NAMESPACE_END(Grid);
