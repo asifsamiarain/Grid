@@ -109,6 +109,101 @@ struct LLRSolverStatus
   LLRSolverUpdate last_update; ///< @brief The last \f$a\f$ update information structure
 };
 
+struct LLRSolverCheckpointState : Serializable
+/*! @brief Serializable representation of the LLR solver state.
+ *
+ * Stores the information required to resume an LLR solver from
+ * a checkpoint without repeating completed thermalisation or
+ * accumulation steps.
+ *
+ * The phase is stored as an integer because LLRSolverPhase is
+ * a C++ enum class and is not directly Grid-serializable.
+ *
+ * The last_update fields preserve the information from the most
+ * recent LLR update. Before the first update, these fields are zero.
+ *
+ * This structure represents the state of one LLR solver.
+ */
+{
+  GRID_SERIALIZABLE_CLASS_MEMBERS(
+      LLRSolverCheckpointState,
+      int, phase,
+      int, iteration,
+      int, trajectories_remaining_in_phase,
+      RealD, accumulated_action,
+      int, last_update_trajectory,
+      int, last_update_iteration,
+      RealD, last_update_mean_action,
+      RealD, last_update_residual,
+      RealD, last_update_previous_a,
+      RealD, last_update_updated_a
+  );
+};
+
+inline LLRSolverCheckpointState makeLLRSolverCheckpointState(const LLRSolverStatus &status)
+/*! @brief Convert an LLR solver status into a serializable checkpoint state.
+ *
+ * Copies the current solver phase, iteration counter, number of
+ * trajectories remaining in the current phase, accumulated action,
+ * and information from the last LLR update.
+ *
+ * @param[in] status: the current LLRSolverStatus structure
+ * @returns The corresponding serializable LLRSolverCheckpointState
+ */
+{
+  LLRSolverCheckpointState state;
+  state.phase = (status.phase == LLRSolverPhase::Thermalising) ? 0 : 1;
+  state.iteration = status.iteration;
+  state.trajectories_remaining_in_phase = status.trajectories_remaining_in_phase;
+  state.accumulated_action = status.accumulated_action;
+  state.last_update_trajectory = status.last_update.trajectory;
+  state.last_update_iteration = status.last_update.iteration;
+  state.last_update_mean_action = status.last_update.mean_action;
+  state.last_update_residual = status.last_update.residual;
+  state.last_update_previous_a = status.last_update.previous_a;
+  state.last_update_updated_a = status.last_update.updated_a;
+  return state;
+}
+
+inline LLRSolverStatus restoreLLRSolverCheckpointState(const LLRSolverCheckpointState &state)
+/*! @brief Reconstruct an LLR solver status from checkpoint data.
+ *
+ * Converts the serialized phase back into LLRSolverPhase and
+ * restores all counters, accumulated measurements, and last-update
+ * information.
+ *
+ * An invalid phase value causes the program to abort.
+ *
+ * @param[in] state: the serialized LLR checkpoint state
+ * @returns The reconstructed LLRSolverStatus structure
+ */
+{
+  LLRSolverStatus status;
+  if (state.phase == 0) {
+    status.phase = LLRSolverPhase::Thermalising;
+  }
+  else if (state.phase == 1) {
+    status.phase = LLRSolverPhase::Accumulating;
+  }
+  else {
+    std::cout << GridLogError
+              << "Invalid LLR checkpoint phase: "
+              << state.phase
+              << std::endl;
+    abort();
+  }
+  status.iteration = state.iteration;
+  status.trajectories_remaining_in_phase = state.trajectories_remaining_in_phase;
+  status.accumulated_action = state.accumulated_action;
+  status.last_update.trajectory = state.last_update_trajectory;
+  status.last_update.iteration = state.last_update_iteration;
+  status.last_update.mean_action = state.last_update_mean_action;
+  status.last_update.residual = state.last_update_residual;
+  status.last_update.previous_a = state.last_update_previous_a;
+  status.last_update.updated_a = state.last_update_updated_a;
+  return status;
+}
+
 /*! @brief Predefined solver updaters (currently Robbins-Monro and Newton-Raphson).
  * The user can also define their own locally in their application.
  *

@@ -152,9 +152,12 @@ public:
       Implementation::TepidConfiguration(Resources.GetParallelRNG(), U);
     } else if (Parameters.StartingType == "CheckpointStart") {
       // CheckpointRestart
+      // Restore the gauge configuration and RNG states.
       Resources.GetCheckPointer()->CheckpointRestore(Parameters.StartTrajectory, U,
 						     Resources.GetSerialRNG(),
 						     Resources.GetParallelRNG());
+      // Restore persistent states of registered HMC observables.
+      Resources.RestoreObservableCheckpoints(Parameters.StartTrajectory);
     } else if (Parameters.StartingType == "CheckpointStartReseed") {
       // Same as CheckpointRestart but reseed the RNGs using the fixed integer seeding used for ColdStart and HotStart
       // Useful for creating new evolution streams from an existing stream

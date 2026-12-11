@@ -37,6 +37,29 @@ directory
 
 NAMESPACE_BEGIN(Grid);
 
+struct LLRCheckpointData : Serializable
+/*! @brief Serializable checkpoint data for the LLR HMC workflow.
+ *
+ * Stores the trajectory number, the current constrained-action
+ * parameter a, and the states of the Null and Robbins-Monro solvers.
+ *
+ * Both solver states are saved because Example_LLR uses two
+ * independent LLR solver instances sharing the same constrained
+ * gauge action.
+ *
+ * The trajectory number associates this state with the matching
+ * gauge configuration and RNG checkpoint files.
+ */
+{
+  GRID_SERIALIZABLE_CLASS_MEMBERS(
+      LLRCheckpointData,
+      int, trajectory,
+      RealD, current_a,
+      LLRSolverCheckpointState, null_solver,
+      LLRSolverCheckpointState, rm_solver
+  );
+};
+
 inline void LogLLRSolverUpdate(const LLRSolverUpdate &update,
 			       const std::string &context)
 {
@@ -125,6 +148,170 @@ public:
   }
   
   virtual void initialize(){}
+};
+
+
+
+template <class NullSolver, class RMSolver>
+class LLRCheckpointer : public HmcObservable<typename RMSolver::Field>
+/*! @brief HMC observable for checkp*inting the LLR solver state.
+ *
+ * Saves the states of the Null and Robbins-Monro LLR solvers,
+ * together with the current constrained-action parameter a.
+ *
+ * Checkpoints are written at the same trajectory interval as
+ * the standard HMC gauge and RNG checkpointer.
+ *
+ * On restart, the corresponding LLR checkpoint is read and the
+ * solver states and constrained-action parameter are restored.
+ *
+ * The class is registered as an HMC observable through
+ * LLRCheckpointerModule.
+ *
+ * @tparam NullSolver The LLR solver using the Null updater
+ * @tparam RMSolver The LLR solver using the Robbins-Monro updater
+ */
+{
+public:
+  typedef typename RMSolver::Field Field;
+
+  LLRCheckpointer(NullSolver &null_solver,
+                  RMSolver &rm_solver,
+                  int save_interval,
+                  const std::string &prefix = "ckpoint_llr")
+      : null_solver_(null_solver),
+        rm_solver_(rm_solver),
+        save_interval_(save_interval),
+        prefix_(prefix)
+  {}
+
+  // Required by HmcObservable
+  virtual void TrajectoryComplete(
+      int trajectory,
+      Field &,
+      GridSerialRNG &,
+      GridParallelRNG &)
+  {
+    write_checkpoint(trajectory);
+  }
+
+  // This is the version used by the current HMC path
+  virtual void TrajectoryComplete(
+      int trajectory,
+      ConfigurationBase<Field> &,
+      GridSerialRNG &,
+      GridParallelRNG &,
+      bool)
+  {
+    write_checkpoint(trajectory);
+  }
+
+  // NEW: restore this observable's persistent LLR state
+  void CheckpointRestore(int trajectory) override
+  {
+    std::ostringstream filename;
+    filename << prefix_ << "." << trajectory;
+
+    LLRCheckpointData checkpoint;
+
+    XmlReader reader(filename.str());
+    read(reader, "LLRCheckpoint", checkpoint);
+
+    if (checkpoint.trajectory != trajectory)
+    {
+      std::cout << GridLogError
+                << "LLR checkpoint trajectory mismatch: requested "
+                << trajectory
+                << ", file contains "
+                << checkpoint.trajectory
+                << std::endl;
+      abort();
+    }
+
+    null_solver_.restore_state(restoreLLRSolverCheckpointState(checkpoint.null_solver));
+    rm_solver_.restore_state(restoreLLRSolverCheckpointState(checkpoint.rm_solver));
+    rm_solver_.action_.set_a(checkpoint.current_a);
+
+    std::cout << GridLogMessage
+              << "LLR checkpoint restored: "
+              << filename.str()
+              << ", trajectory=" << checkpoint.trajectory
+              << ", a=" << checkpoint.current_a
+              << ", RM iteration="
+              << rm_solver_.status().iteration
+              << ", RM remaining="
+              << rm_solver_.status().trajectories_remaining_in_phase
+              << std::endl;
+  }
+
+private:
+
+  void write_checkpoint(int trajectory)
+  {
+    if ((trajectory % save_interval_) != 0)
+      return;
+
+    LLRCheckpointData checkpoint;
+
+    checkpoint.trajectory = trajectory;
+    checkpoint.current_a = rm_solver_.action_.parameters().a;
+
+    checkpoint.null_solver = makeLLRSolverCheckpointState(null_solver_.status());
+    checkpoint.rm_solver = makeLLRSolverCheckpointState(rm_solver_.status());
+
+    std::ostringstream filename; filename << prefix_ << "." << trajectory;
+    XmlWriter writer(filename.str());
+    writer.setPrecision(17);
+
+    write(writer, "LLRCheckpoint", checkpoint);
+
+    std::cout << GridLogMessage
+              << "LLR checkpoint written: "
+              << filename.str()
+              << std::endl;
+  }
+
+  NullSolver &null_solver_;
+  RMSolver &rm_solver_;
+  int save_interval_;
+  std::string prefix_;
+};
+
+
+
+template <class NullSolver, class RMSolver>
+class LLRCheckpointerModule : public ObservableModule<LLRCheckpointer<NullSolver, RMSolver>, NoParameters>
+/*! @brief HMC observable module wrapping the LLR checkpointer.
+ *
+ * Provides the interface required to register LLRCheckpointer
+ * with the Grid HMC resource manager.
+ *
+ * The module constructs and owns the LLRCheckpointer observable.
+ * The observable itself performs checkpoint writing and restoration.
+ *
+ * @tparam NullSolver The LLR solver using the Null updater
+ * @tparam RMSolver The LLR solver using the Robbins-Monro updater
+ */
+{
+public:
+  typedef LLRCheckpointer<NullSolver, RMSolver> Checkpointer;
+  typedef ObservableModule<Checkpointer, NoParameters> ObsBase;
+
+  LLRCheckpointerModule(
+      NullSolver &null_solver,
+      RMSolver &rm_solver,
+      int save_interval,
+      const std::string &prefix = "ckpoint_llr")
+      : ObsBase(NoParameters())
+  {
+    this->ObservablePtr.reset(
+        new Checkpointer(
+            null_solver,
+            rm_solver,
+            save_interval,
+            prefix));
+  }
+  virtual void initialize() {}
 };
 
 NAMESPACE_END(Grid);

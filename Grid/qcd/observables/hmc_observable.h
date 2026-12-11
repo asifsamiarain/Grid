@@ -82,6 +82,22 @@ class HmcObservable
   {
     TrajectoryComplete(traj, U, sRNG, pRNG);
   };
+  /*! @brief Restore the persistent state of an HMC observable.
+   *
+   * Called during an HMC checkpoint restart.
+   *
+   * The default implementation performs no operation, allowing
+   * observables without persistent state to retain their existing
+   * behaviour.
+   *
+   * Stateful observables may override this method to restore their
+   * checkpoint data.
+   *
+   * @param[in] traj: the checkpoint trajectory to restore
+   */
+  virtual void CheckpointRestore(int traj)
+  {
+  };
 };
 
 NAMESPACE_END(Grid);

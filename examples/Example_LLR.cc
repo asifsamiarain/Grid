@@ -179,6 +179,8 @@ int main(int argc, char **argv)
     {
       TheHMC.Resources.AddObservable<NullMod>(solverN);
       TheHMC.Resources.AddObservable<RmMod>(solver);
+      typedef LLRCheckpointerModule<SolverN, Solver> LLRCPMod;
+      TheHMC.Resources.AddObservable<LLRCPMod>(solverN, solver, CPparams.saveInterval, "ckpoint_llr");
     }
   
   // Collect actions

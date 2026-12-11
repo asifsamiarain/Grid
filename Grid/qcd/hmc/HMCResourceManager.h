@@ -345,6 +345,25 @@ public:
     return ObservablesNameMap[name];
   }
 
+  /*! @brief Restore the checkpoint states of registered HMC observables.
+   *
+   * Calls CheckpointRestore() on each registered observable.
+   *
+   * Observables without persistent state use the default no-op
+   * implementation provided by HmcObservable.
+   *
+   * The standard HMC checkpointer is not included because its gauge
+   * and RNG restoration is handled separately by GenericHMCrunner.
+   *
+   * @param[in] trajectory: the checkpoint trajectory to restore
+   */
+  void RestoreObservableCheckpoints(int trajectory)
+  {
+    for (auto &i : ObservablesList) {
+      i->getPtr()->CheckpointRestore(trajectory);
+    }
+  }
+
 private:
   // this private
   template <class ReaderClass >
