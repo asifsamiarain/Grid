@@ -200,8 +200,7 @@ Gather_plane_extract(const Lattice<vobj> &rhs,
 	int o      =   n*n1;
 	int offset = b+n*e2;
 	
-	vobj temp =rhs_v[so+o+b];
-	extract<vobj>(temp,pointers,offset);
+	extract<vobj>(rhs_v[so+o+b],pointers,offset);
       });
   } else { 
     Coordinate rdim=rhs.Grid()->_rdimensions;
@@ -223,8 +222,7 @@ Gather_plane_extract(const Lattice<vobj> &rhs,
 	int offset = b+n*e2;
 
 	if ( ocb & cbmask ) {
-	  vobj temp =rhs_v[so+o+b];
-	  extract<vobj>(temp,pointers,offset);
+	  extract<vobj>(rhs_v[so+o+b],pointers,offset);
 	}
       });
   }
