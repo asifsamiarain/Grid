@@ -175,14 +175,27 @@ int main(int argc, char **argv)
   typedef LLRSolver<ConstrainedWilsonGaugeAction, &RobbinsMonro> Solver;
   Solver solver(constrained_action, LLRSolverParameters(n_thermalisation, n_rethermalisation, n_accumulation, 1.0));
   typedef LLRSolverModule<Solver> RmMod;
-  if (doLLR)
-    {
-      TheHMC.Resources.AddObservable<NullMod>(solverN);
-      TheHMC.Resources.AddObservable<RmMod>(solver);
-      typedef LLRCheckpointerModule<SolverN, Solver> LLRCPMod;
-      TheHMC.Resources.AddObservable<LLRCPMod>(solverN, solver, CPparams.saveInterval, "ckpoint_llr");
-    }
-  
+
+  // Register the LLR solvers and their checkpoint states.
+  LLRCheckpointRegistry llr_registry;
+
+  if (doLLR) {
+    // Register the Null and Robbins-Monro solver observables.
+    TheHMC.Resources.AddObservable<NullMod>(solverN);
+    TheHMC.Resources.AddObservable<RmMod>(solver);
+
+    // Register the shared constrained action for checkpointing.
+    llr_registry.register_action(constrained_action);
+
+    // Register each solver using a unique identifier.
+    // llr_registry.register_solver("Null", solverN); // uncomment this, if require to match the mean_actionN as well
+    llr_registry.register_solver("RobbinsMonro", solver);
+
+    // Register the LLR checkpointer using the HMC checkpoint interval.
+    typedef LLRCheckpointerModule<Solver::Field> LLRCPMod;
+    TheHMC.Resources.AddObservable<LLRCPMod>(llr_registry, CPparams.saveInterval, "ckpoint_llr");
+  }
+
   // Collect actions
   ActionLevel<HMCWrapper::Field> Level1(1);
   if (doLLR)
